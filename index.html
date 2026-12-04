@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NexaForge - Smart Meter Billing</title>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:Segoe UI,Arial,sans-serif;background:#f1f5f9;margin:0;color:#0f172a}
+  header{background:#0f4c75;color:#fff;padding:18px 24px}
+  header h1{margin:0;font-size:22px}
+  header p{margin:4px 0 0;font-size:13px;opacity:.85}
+  main{max-width:900px;margin:20px auto;padding:0 14px;display:grid;gap:16px}
+  .card{background:#fff;border-radius:10px;padding:16px;box-shadow:0 1px 3px rgba(0,0,0,.1)}
+  h2{margin:0 0 10px;font-size:17px;color:#0f4c75}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+  input{padding:9px;border:1px solid #cbd5e1;border-radius:6px;font-size:14px;min-width:120px}
+  button{padding:9px 14px;border:0;border-radius:6px;background:#0f4c75;color:#fff;font-size:14px;cursor:pointer}
+  button.alt{background:#d97706}
+  button.ghost{background:#475569}
+  button:hover{opacity:.9}
+  table{width:100%;border-collapse:collapse;margin-top:10px;font-size:14px}
+  th,td{padding:7px;border-bottom:1px solid #e2e8f0;text-align:left}
+  th{background:#e2e8f0}
+  #msg{padding:10px;border-radius:6px;font-size:14px;margin-top:10px;display:none;white-space:pre-wrap}
+  .ok{background:#dcfce7;color:#166534}
+  .dup{background:#fef3c7;color:#92400e}
+  .err{background:#fee2e2;color:#991b1b}
+  .bill{margin-top:10px;font-size:15px;line-height:1.7}
+</style>
+</head>
+<body>
+<header>
+  <h1>NexaForge: Smart Meter Billing</h1>
+  <p>Serverless on AWS: API Gateway + Lambda + DynamoDB | Idempotent billing</p>
+</header>
+
+<main>
+  <div class="card">
+    <h2>API URL</h2>
+    <div class="row">
+      <input id="api_url" style="flex:1;min-width:260px" placeholder="https://xxxx.execute-api.ap-south-1.amazonaws.com">
+      <button class="ghost" onclick="testApi()">Test connection</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>1. Add daily meter reading</h2>
+    <div class="row">
+      <input id="r_meter" placeholder="Meter ID" value="M1">
+      <input id="r_date" type="date" value="2026-12-01">
+      <input id="r_units" type="number" placeholder="Units" value="5">
+      <button onclick="addReading()">Add reading</button>
+      <button class="ghost" onclick="seed()">Add 5 sample days</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. Consumption</h2>
+    <div class="row">
+      <input id="u_meter" placeholder="Meter ID" value="M1">
+      <button onclick="showUsage()">Show usage</button>
+    </div>
+    <div id="usage"></div>
+  </div>
+
+  <div class="card">
+    <h2>3. Run monthly billing (idempotent)</h2>
+    <div class="row">
+      <input id="b_meter" placeholder="Meter ID" value="M1">
+      <input id="b_month" placeholder="Month YYYY-MM" value="2026-12">
+      <button onclick="runBill()">Run billing</button>
+      <button class="alt" onclick="runBill3()">Run billing 3 times</button>
+      <button class="ghost" onclick="viewBill()">View bill</button>
+    </div>
+    <div id="bill" class="bill"></div>
+  </div>
+
+  <div id="msg"></div>
+</main>
+
+<script>
+const DEFAULT_API = "https://i8nz38361h.execute-api.ap-south-1.amazonaws.com";
+let saved = null;
+try{ saved = localStorage.getItem("apiUrl"); }catch(e){}
+document.getElementById("api_url").value = saved || DEFAULT_API;
+function getApi(){
+  const v = document.getElementById("api_url").value.trim().replace(/\/+$/,"");
+  try{ localStorage.setItem("apiUrl", v); }catch(e){}
+  return v;
+}
+async function testApi(){
+  try{
+    const r = await fetch(getApi()+"/usage?meterId=M1");
+    const d = await r.json();
+    show("Connected OK: "+JSON.stringify(d).slice(0,120),"ok");
+  }catch(e){
+    show("Cannot reach API. Check the URL (copy it from API Gateway > Invoke URL). Error: "+e.message,"err");
+  }
+}
+
+function show(text, cls){
+  const m = document.getElementById("msg");
+  m.style.display = "block";
+  m.className = cls;
+  m.textContent = text;
+}
+
+async function call(path, method, body){
+  const opt = {method, headers:{"Content-Type":"application/json"}};
+  if(body) opt.body = JSON.stringify(body);
+  const r = await fetch(getApi() + path, opt);
+  return r.json();
+}
+
+async function addReading(){
+  try{
+    const d = await call("/reading","POST",{
+      meterId: r_meter.value.trim(),
+      date: r_date.value,
+      units: Number(r_units.value)
+    });
+    show(d.status || JSON.stringify(d), d.status && d.status.includes("duplicate") ? "dup":"ok");
+  }catch(e){ show("Error: "+e.message,"err"); }
+}
+
+async function seed(){
+  try{
+    const mid = r_meter.value.trim();
+    const units = [4,6,5,7,3];
+    for(let i=0;i<5;i++){
+      await call("/reading","POST",{meterId:mid,date:"2026-12-0"+(i+1),units:units[i]});
+    }
+    show("5 sample readings added for "+mid+" (Dec 2026, total 25 units)","ok");
+  }catch(e){ show("Error: "+e.message,"err"); }
+}
+
+async function showUsage(){
+  try{
+    const d = await call("/usage?meterId="+encodeURIComponent(u_meter.value.trim()),"GET");
+    if(d.error){ show(d.error,"err"); return; }
+    const rows = (d.readings||[]).sort((a,b)=>a.date.localeCompare(b.date))
+      .map(x=>`<tr><td>${x.date}</td><td>${x.units}</td></tr>`).join("");
+    usage.innerHTML = `<p><b>Total units: ${d.total_units}</b></p>
+      <table><tr><th>Date</th><th>Units</th></tr>${rows}</table>`;
+  }catch(e){ show("Error: "+e.message,"err"); }
+}
+
+function renderBill(d){
+  if(!d.bill){ bill.innerHTML = "No bill found."; return; }
+  const b = d.bill;
+  bill.innerHTML = `Bill ID: <b>${b.billId}</b><br>Units: <b>${b.units}</b><br>Amount: <b>Rs ${b.amount}</b>`;
+}
+
+async function runBill(){
+  try{
+    const d = await call("/bill","POST",{meterId:b_meter.value.trim(),month:b_month.value.trim()});
+    renderBill(d);
+    show(d.status || JSON.stringify(d), d.status === "bill created" ? "ok":"dup");
+  }catch(e){ show("Error: "+e.message,"err"); }
+}
+
+async function runBill3(){
+  try{
+    let out = [];
+    let last;
+    for(let i=1;i<=3;i++){
+      last = await call("/bill","POST",{meterId:b_meter.value.trim(),month:b_month.value.trim()});
+      out.push("Run "+i+": "+last.status);
+    }
+    renderBill(last);
+    show(out.join("\n")+"\nOnly ONE bill exists.","ok");
+  }catch(e){ show("Error: "+e.message,"err"); }
+}
+
+async function viewBill(){
+  try{
+    const d = await call("/bill?meterId="+encodeURIComponent(b_meter.value.trim())+"&month="+encodeURIComponent(b_month.value.trim()),"GET");
+    renderBill(d);
+  }catch(e){ show("Error: "+e.message,"err"); }
+}
+</script>
+</body>
+</html>
